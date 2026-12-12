@@ -1,0 +1,28 @@
+{
+  "name": "@vot/api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --conditions=development src/server.ts",
+    "build": "tsc -p tsconfig.json && node --input-type=module -e \"import fs from 'node:fs'; if (fs.existsSync('src/database/schema.sql')) { fs.mkdirSync('dist/database', { recursive: true }); fs.copyFileSync('src/database/schema.sql', 'dist/database/schema.sql'); }\"",
+    "start": "node dist/server.js",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "db:reset": "tsx src/database/reset.ts"
+  },
+  "dependencies": {
+    "@vot/shared": "*",
+    "better-sqlite3": "^11.8.1",
+    "cookie-parser": "^1.4.7",
+    "express": "^4.21.2",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/cookie-parser": "^1.4.8",
+    "@types/express": "^4.17.21",
+    "@types/supertest": "^6.0.2",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.3"
+  }
+}

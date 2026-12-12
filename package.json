@@ -1,0 +1,39 @@
+{
+  "name": "vendor-onboarding-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "prepare": "npm run build -w @vot/shared",
+    "predev": "npm run build -w @vot/shared",
+    "dev": "concurrently -n api,web -c cyan,yellow \"npm run dev -w @vot/api\" \"npm run dev -w @vot/web\"",
+    "build": "npm run build -w @vot/shared && npm run build -w @vot/api && npm run build -w @vot/web",
+    "pretest": "npm run build -w @vot/shared",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "pretypecheck": "npm run build -w @vot/shared",
+    "typecheck": "npm run typecheck -w @vot/shared && npm run typecheck -w @vot/api && npm run typecheck -w @vot/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "db:reset": "npm run db:reset -w @vot/api"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.21.0",
+    "@types/node": "^22.13.5",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.21.0",
+    "globals": "^16.0.0",
+    "prettier": "^3.5.2",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.25.0",
+    "vitest": "^3.0.7"
+  }
+}

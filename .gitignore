@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+# SQLite databases
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+apps/api/data/
+
+# Environment & local overrides
+.env
+.env.*
+!.env.example
+
+# Logs & test coverage
+logs/
+*.log
+npm-debug.log*
+coverage/
+
+# OS, Editor & local scratch files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+notes.md
+*.local.md
