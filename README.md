@@ -24,7 +24,7 @@ The entire application runs locally out of the box using an embedded SQLite data
 
 - **Coordinator Sign-In:** Seeded coordinator picker backed by `HttpOnly` server session cookies (`8h` TTL) so every action is reliably attributed.
 - **Operations Pipeline Dashboard:** Summary counters (`Total`, `In Progress`, `Stuck (> 7d)`, `Active`), ops-priority sorting, stage filter, and search across vendor name, region, or owner.
-- **Validated Stage Transitions:** `+1` forward progression (optional note) and `-1` mistake-recovery rollback (mandatory reason note, preserving prior stuck SLA timestamps when reverting an accidental advance).
+- **Validated Stage Transitions:** `+1` forward progression (optional note) and `-1` mistake-recovery rollback (mandatory reason note, preserving actual prior time spent in that stage when reverting an accidental advance).
 - **Immutable Stage Audit History:** Per-vendor slide-over timeline displaying actor, timestamp, `previous_stage → new_stage`, transition/rollback badges, notes, and initial spreadsheet import markers.
 - **Automatic Stuck Detection:** Visual row/badge highlighting for non-`ACTIVE` vendors exceeding the `7`-day threshold.
 
@@ -116,25 +116,31 @@ Select any account on the sign-in screen (no password required in demo mode):
 ### High-Level Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph web["apps/web (React + Vite + TanStack Query)"]
+    direction LR
     UI["LoginPage & VendorsPage"] --> Hooks["Query & Mutation Hooks"] --> Client["Fetch API Client"]
   end
 
   subgraph shared["packages/shared (Pure TypeScript + Zod)"]
+    direction LR
     Workflow["Stages & Transition Rules"] --- Stuck["Stuck Policy & Duration"] --- Contracts["Zod Schemas & DTOs"]
   end
 
   subgraph api["apps/api (Express + better-sqlite3)"]
-    Routes["Routes & Middleware"] --> Services["AuthService & VendorService"]
-    Services --> Repos["SQLite Repositories"]
+    Routes["Routes & Middleware"] --> AuthSvc["AuthService"]
+    Routes --> VendorSvc["VendorService"]
+    AuthSvc --> SessionStore["InMemorySessionStore (8h TTL)"]
+    AuthSvc --> Repos["SQLite Repositories"]
+    VendorSvc --> Repos
     Repos --> SQLite[("SQLite (WAL + Foreign Keys)")]
-    Services --> Clock["Injectable Clock"]
+    SessionStore --> Clock["Injectable Clock"]
+    VendorSvc --> Clock
   end
 
-  Client -- "JSON + HttpOnly Session Cookie" --> Routes
-  web -.imports.-> shared
-  api -.imports.-> shared
+  Client -- "JSON + HttpOnly Session Cookie (/api)" --> Routes
+  web -. "imports" .-> shared
+  api -. "imports" .-> shared
 ```
 
 ### Vendor Stage State Machine
@@ -159,9 +165,41 @@ stateDiagram-v2
 
 Defined in [`apps/api/src/database/schema.sql`](apps/api/src/database/schema.sql) with `PRAGMA foreign_keys = ON` and SQL `CHECK` constraints:
 
-- **`users`**: `id` (`TEXT PK`), `username` (`TEXT UNIQUE NOT NULL`), `name` (`TEXT NOT NULL`).
-- **`vendors`**: `id` (`TEXT PK`), `name`, `region`, `stage` (`CHECK` enum of 5 stages), `stage_entered_at` (UTC ISO-8601), `coordinator_id` (`FK → users.id`), `notes` (active stage operational note), `version` (`INTEGER >= 1` for optimistic concurrency). Indexed on `(stage, stage_entered_at)`.
-- **`vendor_stage_history`** _(append-only)_: `id` (`INTEGER PK AUTOINCREMENT`), `vendor_id` (`FK → vendors.id`), `previous_stage` (`NULL` only on initial import), `new_stage`, `changed_by` (`FK → users.id`, `NULL` only on initial import), `note`, `changed_at`. Enforces `CHECK ((previous_stage IS NULL) = (changed_by IS NULL))` and indexes `(vendor_id, changed_at DESC, id DESC)`.
+```mermaid
+erDiagram
+  users ||--o{ vendors : "assigned owner (coordinator_id)"
+  users |o--o{ vendor_stage_history : "actor (changed_by)"
+  vendors ||--o{ vendor_stage_history : "audit trail (vendor_id)"
+
+  users {
+    TEXT id PK
+    TEXT username UK
+    TEXT name
+  }
+
+  vendors {
+    TEXT id PK
+    TEXT name
+    TEXT region
+    TEXT stage "CHECK 5 stages"
+    TEXT stage_entered_at "UTC ISO-8601"
+    TEXT coordinator_id FK
+    TEXT notes "nullable"
+    INTEGER version "CHECK >= 1"
+  }
+
+  vendor_stage_history {
+    INTEGER id PK "AUTOINCREMENT"
+    TEXT vendor_id FK
+    TEXT previous_stage "NULL on initial import"
+    TEXT new_stage "CHECK 5 stages"
+    TEXT changed_by FK "NULL on initial import"
+    TEXT note "nullable"
+    TEXT changed_at "UTC ISO-8601"
+  }
+```
+
+- **Storage invariants:** `vendors` is indexed on `(stage, stage_entered_at)`; `vendor_stage_history` is strictly append-only, enforces `CHECK ((previous_stage IS NULL) = (changed_by IS NULL))` so only initial seed imports omit `previous_stage` and `changed_by`, and is indexed on `(vendor_id, changed_at DESC, id DESC)`.
 
 ---
 
@@ -185,16 +223,18 @@ Defined in [`apps/api/src/database/schema.sql`](apps/api/src/database/schema.sql
 
 ## 10. Testing Strategy
 
-We focused automated testing (`53` tests across `6` suites) on domain invariants, boundary conditions, transactional atomicity, and multi-coordinator concurrency rather than vanity line coverage:
+Automated tests (`53` tests across `6` suites) focus on the highest-risk business rules, boundary conditions, and multi-coordinator failure modes:
 
-| Suite                         | File                                                                                   | Why These Cases Were Selected                                                                                                                                                                              |
-| :---------------------------- | :------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Workflow State Machine**    | [`packages/shared/tests/workflow.test.ts`](packages/shared/tests/workflow.test.ts)     | Exhaustively verifies all `25` `(from, to)` stage pairs: `+1` advances, `-1` rollbacks requiring non-whitespace notes (including from `ACTIVE`), no-op rejections, and multi-stage skip rejections.        |
-| **Stuck Boundary & Duration** | [`packages/shared/tests/stuck.test.ts`](packages/shared/tests/stuck.test.ts)           | Verifies exact time boundaries (`7d - 1ms` → `false`, exact `7.0d` → `false`, `7d + 1ms` → `true`, `ACTIVE` at `40d` → `false`), custom thresholds, and duration labels.                                   |
-| **Schema & Seeding**          | [`apps/api/tests/database.test.ts`](apps/api/tests/database.test.ts)                   | Proves startup seeding is idempotent and SQLite `CHECK` constraints reject invalid stages or unattributed transitions at the storage layer.                                                                |
-| **Transactional Atomicity**   | [`apps/api/tests/vendor.service.test.ts`](apps/api/tests/vendor.service.test.ts)       | Verifies active-stage note sync, rollback SLA timer restoration, and **atomic DB rollback** by injecting a failing `HistoryRepository.append()`.                                                           |
-| **REST API & Concurrency**    | [`apps/api/tests/api.integration.test.ts`](apps/api/tests/api.integration.test.ts)     | Multi-session Supertest checks: `401` guard, login/logout, `8h` session TTL expiry, ops-priority list sorting, spoofed audit fields ignored, and two coordinators racing (`200` then `409 STALE_VERSION`). |
-| **Modal Conflict State**      | [`apps/web/tests/stage-modal-state.test.ts`](apps/web/tests/stage-modal-state.test.ts) | Verifies UI conflict-state reconciliation: safe `+1` default target (never pre-selecting `ROLLBACK` on `ACTIVE`), stale-submit lock on `409`, and selection clearing on version change.                    |
+| Area & Suite                                                                                               | What We Test                                                                                                                         | Why It Matters                                                                                                                        |
+| :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------ |
+| **Stage rules**<br>[`workflow.test.ts`](packages/shared/tests/workflow.test.ts)                            | All `25` `from → to` stage pairs: only `+1` advance or `-1` rollback (with a non-empty reason) is allowed                            | Skipped stages and unexplained reverts are the exact errors that corrupt the shared spreadsheet                                       |
+| **Stuck boundaries**<br>[`stuck.test.ts`](packages/shared/tests/stuck.test.ts)                             | `7d - 1ms` and exact `7.0d` are not stuck; `7d + 1ms` is stuck; `Active` (`40d`) is never stuck                                      | Off-by-one stuck flags cause coordinators to miss real bottlenecks or chase completed vendors                                         |
+| **Rollback timing & DB atomicity**<br>[`vendor.service.test.ts`](apps/api/tests/vendor.service.test.ts)    | Rollbacks preserve real time spent in the target stage (ignoring later-stage days); failed history writes roll back the stage update | Fixing a misclick must not hide a stuck vendor or falsely flag a healthy one, and current stage must never diverge from audit history |
+| **Storage constraints**<br>[`database.test.ts`](apps/api/tests/database.test.ts)                           | Idempotent startup seeding and SQLite `CHECK` constraints on valid stages and transition attribution                                 | Protects stored audit integrity even if a future code path bypasses service validation                                                |
+| **Auth, attribution & concurrency**<br>[`api.integration.test.ts`](apps/api/tests/api.integration.test.ts) | `401` guard, `8h` session expiry, server ignoring forged `changedBy`/`changedAt`, and two coordinators racing (`200` then `409`)     | Three coordinators share the queue—attribution must be trustworthy and concurrent edits must never silently overwrite each other      |
+| **Conflict modal UX**<br>[`stage-modal-state.test.ts`](apps/web/tests/stage-modal-state.test.ts)           | Safe `+1` default selection (never pre-selecting rollback on `Active`) and clearing stale selection after a `409` refresh            | Prevents a coordinator from accidentally double-advancing a vendor based on stale screen data                                         |
+
+_Not covered (3-hour scope trade-off): rendered React component DOM tests and browser E2E._
 
 ---
 
