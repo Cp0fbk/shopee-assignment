@@ -109,9 +109,9 @@ export function UpdateStageModal({ vendor, isRefreshing, onClose }: UpdateStageM
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="w-full max-w-lg rounded-2xl bg-white shadow-xl ring-1 ring-slate-200 overflow-hidden focus:outline-none"
+        className="w-full max-w-lg max-h-[calc(100vh-2rem)] flex flex-col rounded-2xl bg-white shadow-xl ring-1 ring-slate-200 overflow-hidden focus:outline-none"
       >
-        <div className="flex items-start justify-between border-b border-slate-200 px-6 py-4">
+        <div className="shrink-0 flex items-start justify-between border-b border-slate-200 px-6 py-4">
           <div>
             <h2 id="update-stage-title" className="text-base font-bold text-slate-900">
               Update Vendor Stage
@@ -131,7 +131,7 @@ export function UpdateStageModal({ vendor, isRefreshing, onClose }: UpdateStageM
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="px-6 py-5 space-y-5">
+        <form onSubmit={handleSubmit} className="overflow-y-auto px-6 py-5 space-y-5">
           {staleConflictNotice && (
             <div
               className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900"

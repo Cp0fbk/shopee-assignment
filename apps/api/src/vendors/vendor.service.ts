@@ -9,7 +9,7 @@ import {
 } from '@vot/shared';
 import type { Clock } from '../core/clock.js';
 import { InvalidTransitionError, NotFoundError, StaleVersionError } from '../core/errors.js';
-import type { HistoryRepository } from './history.repository.js';
+import type { HistoryRecord, HistoryRepository } from './history.repository.js';
 import { toVendorDto, toVendorHistoryEntryDto } from './vendor.mapper.js';
 import type { SqliteVendorRepository } from './vendor.repository.js';
 
@@ -29,6 +29,47 @@ export interface VendorServiceDeps {
   readonly clock: Clock;
   readonly runInTransaction: TransactionRunner;
   readonly stuckThresholdDays: number;
+}
+
+function computeRollbackStageEnteredAt(
+  entriesNewestFirst: readonly HistoryRecord[],
+  targetStage: Stage,
+  now: Date,
+): string {
+  const chronological = [...entriesNewestFirst].reverse();
+  const targetIndex = getStageIndex(targetStage);
+
+  let cycleStartIndex = 0;
+  for (let i = chronological.length - 1; i >= 0; i -= 1) {
+    const entry = chronological[i];
+    if (
+      entry &&
+      entry.newStage === targetStage &&
+      (entry.previousStage === null || getStageIndex(entry.previousStage) < targetIndex)
+    ) {
+      cycleStartIndex = i;
+      break;
+    }
+  }
+
+  let elapsedInTargetMs = 0;
+  const nowMs = now.getTime();
+
+  for (let i = cycleStartIndex; i < chronological.length; i += 1) {
+    const entry = chronological[i];
+    if (!entry || entry.newStage !== targetStage) {
+      continue;
+    }
+    const startMs = new Date(entry.changedAt).getTime();
+    const nextEntry = chronological[i + 1];
+    const endMs = nextEntry ? new Date(nextEntry.changedAt).getTime() : nowMs;
+
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs) {
+      elapsedInTargetMs += endMs - startMs;
+    }
+  }
+
+  return new Date(nowMs - elapsedInTargetMs).toISOString();
 }
 
 function compareVendorsForOpsPriority(a: VendorDto, b: VendorDto): number {
@@ -96,20 +137,14 @@ export class VendorService {
       const now = this.clock.now();
       const nowIso = now.toISOString();
 
-      let stageEnteredAt = nowIso;
-      if (validation.kind === 'ROLLBACK') {
-        const targetIndex = getStageIndex(command.newStage);
-        const priorStageEntry = this.historyRepo
-          .listByVendorId(existing.id)
-          .find(
-            (entry) =>
-              entry.newStage === command.newStage &&
-              (entry.previousStage === null || getStageIndex(entry.previousStage) < targetIndex),
-          );
-        if (priorStageEntry) {
-          stageEnteredAt = priorStageEntry.changedAt;
-        }
-      }
+      const stageEnteredAt =
+        validation.kind === 'ROLLBACK'
+          ? computeRollbackStageEnteredAt(
+              this.historyRepo.listByVendorId(existing.id),
+              command.newStage,
+              now,
+            )
+          : nowIso;
 
       const updated = this.vendorRepo.updateStageWithVersion({
         id: existing.id,

@@ -73,7 +73,7 @@ Open **http://localhost:5173** in your browser. On first startup, `apps/api/data
 All commands run from the repository root:
 
 ```bash
-npm run test        # Run all 51 unit, service, modal-state, and API integration tests
+npm run test        # Run all 53 unit, service, modal-state, and API integration tests
 npm run lint        # Run ESLint across shared, api, and web workspaces
 npm run typecheck   # Run strict TypeScript type-checking across all workspaces
 npm run build       # Build production bundles for @vot/shared, @vot/api, and @vot/web
@@ -170,7 +170,7 @@ Defined in [`apps/api/src/database/schema.sql`](apps/api/src/database/schema.sql
 ### Key Technical Decisions
 
 1. **Current-State Projection + Append-Only Audit Table in One `IMMEDIATE` Transaction:** Keeps dashboard reads `O(1)` and enables simple row-version locking while guaranteeing `vendors` and `vendor_stage_history` can never diverge if a write fails partway through.
-2. **Sequential `+1` Advance & `-1` Rollback With SLA Timer Restoration:** Blocks accidental multi-stage jumps (`422`), permits single-step mistake recovery only with a mandatory reason note, and restores the prior `stage_entered_at` entry timestamp from history on rollback so reverting an accidental advance does not erase stuck-vendor SLA visibility.
+2. **Sequential `+1` Advance & `-1` Rollback With SLA Timer Preservation:** Blocks accidental multi-stage jumps (`422`), permits single-step mistake recovery only with a mandatory reason note, and reconstructs actual prior elapsed time spent in the target stage from audit history on rollback (excluding time spent in subsequent stages) so reverting an accidental advance neither erases stuck-vendor SLA visibility nor falsely counts later-stage time.
 3. **Server-Derived Attribution:** Clients submit `{ newStage, expectedVersion, note? }` only; `changed_by`, `previous_stage`, and `changed_at` come strictly from the server session, persisted row state, and injected `Clock`.
 4. **Shared Contracts & Embedded SQLite:** `@vot/shared` prevents frontend/backend drift on stage labels, rules, and DTOs, while `better-sqlite3` provides real ACID persistence without Docker setup friction.
 
@@ -185,7 +185,7 @@ Defined in [`apps/api/src/database/schema.sql`](apps/api/src/database/schema.sql
 
 ## 10. Testing Strategy
 
-We focused automated testing (`51` tests across `6` suites) on domain invariants, boundary conditions, transactional atomicity, and multi-coordinator concurrency rather than vanity line coverage:
+We focused automated testing (`53` tests across `6` suites) on domain invariants, boundary conditions, transactional atomicity, and multi-coordinator concurrency rather than vanity line coverage:
 
 | Suite                         | File                                                                                   | Why These Cases Were Selected                                                                                                                                                                              |
 | :---------------------------- | :------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -225,7 +225,7 @@ We focused automated testing (`51` tests across `6` suites) on domain invariants
 | **2. View Vendors & Current Onboarding Status**      | Completed | `8` seeded vendors, stage badge (`1/5`–`5/5`), time in stage, owner, notes, filters               |
 | **3. Update Vendor Stage & View Audit History**      | Completed | Validated `+1` / `-1` transitions, atomic SQLite audit log, slide-over history drawer             |
 | **4. Automatically Identify Stuck Vendors (`> 7d`)** | Completed | System-managed `stage_entered_at`, automatic stuck badges, top-of-queue sorting                   |
-| **Write-Up & Automated Tests**                       | Completed | Full architecture/trade-off write-up + `51` automated tests across `6` suites                     |
+| **Write-Up & Automated Tests**                       | Completed | Full architecture/trade-off write-up + `53` automated tests across `6` suites                     |
 | **Incomplete Mandatory Requirements**                |   None    | All core assignment requirements are complete; out-of-scope production items listed in Section 11 |
 
 ---

@@ -84,13 +84,15 @@ describe('VendorService transactional integrity & stuck timer behavior', () => {
     db.close();
   });
 
-  it('restores prior stageEnteredAt and stuck SLA visibility when rolling back an accidental advance', () => {
+  it('preserves actual elapsed time in target stage and stuck SLA visibility when rolling back an accidental advance', () => {
     const { db, clock, createService } = createTestHarness('2026-12-12T10:00:00.000Z');
     const service = createService();
 
     const initialStuckVendor = service.listVendors().vendors.find((v) => v.id === 'vendor-b');
     expect(initialStuckVendor?.isStuck).toBe(true);
-    const originalEnteredAt = initialStuckVendor?.stageEnteredAt;
+    const originalEnteredAtMs = new Date(initialStuckVendor!.stageEnteredAt).getTime();
+    const advancedAtMs = new Date('2026-12-12T10:05:00.000Z').getTime();
+    const actualElapsedBeforeAdvanceMs = advancedAtMs - originalEnteredAtMs;
 
     // Coordinator accidentally advances stuck vendor-b
     clock.set('2026-12-12T10:05:00.000Z');
@@ -102,6 +104,7 @@ describe('VendorService transactional integrity & stuck timer behavior', () => {
     });
 
     // Coordinator rolls back 2 minutes later with mandatory reason
+    const rolledBackAtMs = new Date('2026-12-12T10:07:00.000Z').getTime();
     clock.set('2026-12-12T10:07:00.000Z');
     const rolledBack = service.updateStage({
       vendorId: 'vendor-b',
@@ -112,7 +115,10 @@ describe('VendorService transactional integrity & stuck timer behavior', () => {
     });
 
     expect(rolledBack.stage).toBe('KYC_DOCS_RECEIVED');
-    expect(rolledBack.stageEnteredAt).toBe(originalEnteredAt);
+    expect(rolledBack.elapsedMs).toBe(actualElapsedBeforeAdvanceMs);
+    expect(rolledBack.stageEnteredAt).toBe(
+      new Date(rolledBackAtMs - actualElapsedBeforeAdvanceMs).toISOString(),
+    );
     expect(rolledBack.isStuck).toBe(true);
     expect(rolledBack.daysInStage).toBe(15);
     expect(rolledBack.notes).toBe('Misclicked row while updating another vendor');
@@ -120,6 +126,77 @@ describe('VendorService transactional integrity & stuck timer behavior', () => {
     const history = service.getVendorHistory('vendor-b');
     expect(history.entries).toHaveLength(3);
     expect(history.entries[0]?.changedAt).toBe('2026-12-12T10:07:00.000Z');
+
+    db.close();
+  });
+
+  it('does not falsely mark a vendor stuck by counting days spent in a later stage after rollback', () => {
+    const { db, clock, createService } = createTestHarness('2026-12-12T10:00:00.000Z');
+    const service = createService();
+
+    // vendor-d starts at KYC_VERIFIED with 3 days elapsed
+    service.updateStage({
+      vendorId: 'vendor-d',
+      newStage: 'ACTIVE',
+      expectedVersion: 1,
+      actor: { id: 'coord-mai', username: 'mai', name: 'Mai' },
+    });
+
+    // Spend 10 days operating in ACTIVE, then roll back to KYC_VERIFIED
+    clock.advanceByMs(10 * DAY_IN_MS);
+    const rolledBack = service.updateStage({
+      vendorId: 'vendor-d',
+      newStage: 'KYC_VERIFIED',
+      expectedVersion: 2,
+      note: 'Re-running merchant activation binding',
+      actor: { id: 'coord-mai', username: 'mai', name: 'Mai' },
+    });
+
+    expect(rolledBack.stage).toBe('KYC_VERIFIED');
+    expect(rolledBack.daysInStage).toBe(3);
+    expect(rolledBack.isStuck).toBe(false);
+
+    db.close();
+  });
+
+  it('preserves stuck SLA status when rolling back into a stage originally entered via rollback', () => {
+    const { db, clock, createService } = createTestHarness('2026-12-12T10:00:00.000Z');
+    const service = createService();
+
+    // vendor-a starts seeded at ACTIVE (never had a forward entry into KYC_VERIFIED)
+    const firstRollback = service.updateStage({
+      vendorId: 'vendor-a',
+      newStage: 'KYC_VERIFIED',
+      expectedVersion: 1,
+      note: 'Reverting activation to verify tax ID',
+      actor: { id: 'coord-linh', username: 'linh', name: 'Linh' },
+    });
+    expect(firstRollback.daysInStage).toBe(0);
+    expect(firstRollback.isStuck).toBe(false);
+
+    // Remain in KYC_VERIFIED for 8 days -> vendor-a is now genuinely stuck
+    clock.advanceByMs(8 * DAY_IN_MS);
+    expect(service.listVendors().vendors.find((v) => v.id === 'vendor-a')?.isStuck).toBe(true);
+
+    // Accidental advance to ACTIVE followed by rollback 1 minute later
+    service.updateStage({
+      vendorId: 'vendor-a',
+      newStage: 'ACTIVE',
+      expectedVersion: 2,
+      actor: { id: 'coord-linh', username: 'linh', name: 'Linh' },
+    });
+    clock.advanceByMs(60_000);
+
+    const secondRollback = service.updateStage({
+      vendorId: 'vendor-a',
+      newStage: 'KYC_VERIFIED',
+      expectedVersion: 3,
+      note: 'Accidental activation click before tax ID check finished',
+      actor: { id: 'coord-linh', username: 'linh', name: 'Linh' },
+    });
+
+    expect(secondRollback.daysInStage).toBe(8);
+    expect(secondRollback.isStuck).toBe(true);
 
     db.close();
   });
